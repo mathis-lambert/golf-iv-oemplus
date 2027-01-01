@@ -1,0 +1,3 @@
+# The Blender scenes weigh 360 MB and the app does not need them. To fetch them: git lfs pull --include Art --exclude ""
+[lfs]
+	fetchexclude = Art

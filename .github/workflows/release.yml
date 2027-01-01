@@ -1,0 +1,156 @@
+# The only way to publish Golf IV: Actions > Release > Run workflow, with the version. See docs/publier.md.
+# Tests first, then the maintainer approves the PROD environment, which holds the signing credentials.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, such as 1.2.0 or 1.2.0-beta.1
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the branch, the version and its notes
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main ]] || fail "Releases are made from main."
+          number='(0|[1-9][0-9]*)'
+          [[ "$VERSION" =~ ^$number\.$number\.$number(-beta\.[1-9][0-9]*)?$ ]] || fail "$VERSION is neither X.Y.Z nor X.Y.Z-beta.N."
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --silent 2>/dev/null; then fail "v$VERSION already exists."; fi
+          awk -v title="## $VERSION" '$0 == title { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || fail "CHANGELOG.md has no notes under '## $VERSION'."
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: PROD
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: Golf-IV-${{ inputs.version }}.dmg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+      - name: Open the signing credentials
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+          UPDATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          for name in CERTIFICATE CERTIFICATE_PASSWORD API_KEY API_KEY_ID API_ISSUER_ID UPDATE_KEY; do
+            [[ -n "${!name}" ]] || { echo "::error::$name is missing from the PROD environment."; exit 1; }
+          done
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/signing.p12"
+          printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          xcrun notarytool store-credentials golfiv --keychain "$keychain" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID"
+          rm "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')
+          [[ -n "$identity" ]] || { echo "::error::The certificate is not a valid Developer ID Application."; exit 1; }
+          { echo "KEYCHAIN=$keychain"; echo "SIGN_IDENTITY=$identity"; } >> "$GITHUB_ENV"
+      - name: Build and sign the app
+        env:
+          ARCHS: arm64 x86_64
+          BUILD: ${{ github.run_number }}
+        run: |
+          mkdir image
+          Scripts/package.sh "image/Golf IV.app"
+      - name: Have Apple notarise the app, then its disk image
+        run: |
+          notarise() {
+            xcrun notarytool submit "$1" --keychain-profile golfiv --keychain "$KEYCHAIN" \
+              --wait --timeout 30m --output-format json | tee answer.json
+            [[ "$(jq -r .status answer.json)" == Accepted ]] && return
+            xcrun notarytool log "$(jq -r .id answer.json)" --keychain-profile golfiv --keychain "$KEYCHAIN"
+            return 1
+          }
+          # The app carries its own ticket, so that it also opens offline once copied out of the image.
+          ditto -c -k --keepParent "image/Golf IV.app" app.zip
+          notarise app.zip
+          xcrun stapler staple "image/Golf IV.app"
+          ln -s /Applications image/Applications
+          hdiutil create -quiet -volname "Golf IV" -srcfolder image -format ULFO "$IMAGE"
+          codesign --timestamp --sign "$SIGN_IDENTITY" "$IMAGE"
+          notarise "$IMAGE"
+          xcrun stapler staple "$IMAGE"
+      - name: Check what people will download
+        run: |
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$IMAGE"
+          mkdir mounted
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint mounted "$IMAGE"
+          spctl --assess --type execute --verbose=2 "mounted/Golf IV.app"
+          for arch in arm64 x86_64; do lipo "mounted/Golf IV.app/Contents/MacOS/GolfApp" -verify_arch "$arch"; done
+          Scripts/smoke.sh "mounted/Golf IV.app"
+      - name: Add the version to the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          mkdir feed
+          # The feed is the only file of the "appcast" release. It does not exist before the first version.
+          if gh release view appcast > /dev/null 2>&1; then gh release download appcast --pattern appcast.xml --dir feed; fi
+          cp "$IMAGE" feed/
+          cp notes.md "feed/${IMAGE%.dmg}.md"
+          options=(--embed-release-notes --maximum-deltas 0)
+          if [[ "$VERSION" == *-beta.* ]]; then options+=(--channel beta); fi
+          .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file - "${options[@]}" \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/" feed <<< "$UPDATE_KEY"
+          grep -q "sparkle:shortVersionString>$VERSION<" feed/appcast.xml
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kind=(--latest)
+          if [[ "$VERSION" == *-beta.* ]]; then kind=(--prerelease --latest=false); fi
+          gh release create "v$VERSION" "$IMAGE" --target "$GITHUB_SHA" --title "Golf IV $VERSION" --notes-file notes.md "${kind[@]}"
+          if ! gh release view appcast > /dev/null 2>&1; then
+            gh release create appcast --prerelease --latest=false --title "Canal de mise à jour" \
+              --notes "Fichier lu par l’app pour trouver ses mises à jour. Ce n’est pas une version."
+          fi
+          gh release upload appcast feed/appcast.xml --clobber
+      - name: Forget the signing credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

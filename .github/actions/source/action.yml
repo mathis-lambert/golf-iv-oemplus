@@ -1,0 +1,16 @@
+name: App resources
+description: Fetches the 3D car and garage from Git LFS, from the cache when they have not changed.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: git lfs ls-files --long --include Sources > .lfs-files
+    - uses: actions/cache@v6
+      with:
+        path: .git/lfs
+        key: lfs-${{ hashFiles('.lfs-files') }}
+        enableCrossOsArchive: true
+    - shell: bash
+      run: |
+        rm .lfs-files
+        git lfs pull --include Sources

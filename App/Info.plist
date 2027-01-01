@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>fr</string>
+<key>CFBundleLocalizations</key><array><string>fr</string></array>
+<key>CFBundleExecutable</key><string>GolfApp</string>
+<key>CFBundleIdentifier</key><string>fr.golfiv.workshop</string>
+<key>CFBundleName</key><string>Golf IV</string>
+<key>CFBundleIconFile</key><string>Golf.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.0.0</string>
+<key>CFBundleVersion</key><string>0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Golf IV parle à la prise de diagnostic Bluetooth que tu as branchée dans la voiture.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Golf IV parle à la prise de diagnostic Wi-Fi, à l’adresse que tu as saisie.</string>
+<key>SUFeedURL</key><string>https://github.com/mathis-lambert/golf-iv-oemplus/releases/download/appcast/appcast.xml</string>
+<key>SUPublicEDKey</key><string>4NjSWssSz9PDWtlK7F/PahUg9swvoPzZ7rVGW88YNWQ=</string>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+</dict></plist>

@@ -1,0 +1,61 @@
+# Every pull request and every push to main. The release workflow runs it too, before anything is signed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Workflows
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: Shell scripts
+        run: shellcheck Scripts/*.sh Art/*.sh
+
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source
+      - name: Tests
+        run: swift test
+      - name: Build the app
+        env:
+          ARCHS: arm64 x86_64
+        run: Scripts/package.sh
+      - name: Open it
+        run: Scripts/smoke.sh "Golf IV.app"
+      - run: ditto -c -k --keepParent "Golf IV.app" app.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: app.zip
+          retention-days: 1
+
+  intel:
+    needs: app
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app
+      - name: Open the same app on an Intel Mac
+        run: |
+          ditto -x -k app.zip .
+          Scripts/smoke.sh "Golf IV.app"
